@@ -62,7 +62,7 @@ const notes = new Map<string, AudioClip>();
 let ambClip: AudioClip | null = null;
 const warn = (e: unknown): void => { console.warn(`audio: ${String(e)}`); };
 
-/** Loads every clip at once and renders the ambience and the notes (onStart). */
+/** Loads every clip at once (onStart). The ambience and the notes render on the first update. */
 export function loadSfx(): void {
   const clips = new Map<string, Promise<AudioClip | null>>();
   const load = (name: string): Promise<AudioClip | null> => {
@@ -78,11 +78,6 @@ export function loadSfx(): void {
       const list = loaded.filter((c) => c !== null);
       if (list.length) banks.set(ev, new SoundBank({ clips: list, bus: "effects" }));
     });
-  }
-  renderAmbience().then((c) => { ambClip = c; }, warn);
-  for (const f of SCALE) {
-    renderBlip(f, 0.5, 0.1, 0.52).then((c) => { notes.set(`a${f}`, c); }, warn);
-    renderBlip(f / 2, 0.8, 0.08, 0.82).then((c) => { notes.set(`b${f}`, c); }, warn);
   }
 }
 
@@ -105,7 +100,20 @@ export function tick(now: number, active: boolean): void {
 }
 
 /** Each frame, once the mixer runs: the ambience voice. */
+let __bedsStarted = false;
+function startBeds(): void {
+  if (__bedsStarted) return;
+  __bedsStarted = true;
+  void (async () => {
+    renderAmbience().then((c) => { ambClip = c; }, warn);
+    for (const f of SCALE) {
+      renderBlip(f, 0.5, 0.1, 0.52).then((c) => { notes.set(`a${f}`, c); }, warn);
+      renderBlip(f / 2, 0.8, 0.08, 0.82).then((c) => { notes.set(`b${f}`, c); }, warn);
+    }
+  })();
+}
 export function update(): void {
+  startBeds();
   if (context.state !== "running") return;
   if (ambClip && !ambVoice) {
     try { ambVoice = playClip(ambClip, { bus: "music", gain: AMB_K, loop: true }); } catch { ambVoice = null; }
