@@ -1,0 +1,41 @@
+# viewport 960x540@1
+ready
+until 240 =Loop Depot
+click =Loop Depot
+until 140 =Route 1
+click =Route 1
+until 300 =Choose a bus
+key Enter 1
+frames 4
+key ArrowRight 1
+frames 3
+key Enter 1
+until 100 Bus 1 parked
+save tt-depot-parked
+key Enter 1
+frames 4
+key Enter 1
+frames 20
+key Enter 1
+frames 4
+key ArrowRight 1
+frames 3
+key Enter 1
+until 100 A rider in
+save tt-depot-arrival
+key Enter 1
+frames 4
+key ArrowLeft 1
+frames 3
+key Enter 1
+frames 20
+key Enter 1
+frames 4
+key Enter 1
+frames 20
+key Enter 1
+frames 4
+key Enter 1
+until 240 All passengers away!
+expect Next route
+save tt-depot-cleared

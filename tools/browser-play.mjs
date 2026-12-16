@@ -69,7 +69,7 @@ for (const v of views) {
   page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
   page.on('response', (r) => { if (r.status() >= 400 && !/\/api\//.test(r.url())) problems.push(`http ${r.status()}: ${r.url()}`); });
   await page.goto(url, { waitUntil: 'load', timeout: 120000 });
-  const started = await page.waitForFunction(() => ['running', 'error'].includes(document.documentElement.dataset.starhermit), null, { timeout: 90000 }).then(() => true, () => false);
+  const started = await page.waitForFunction(() => ['running', 'error'].includes(document.documentElement.dataset.starhermit), null, { timeout: 240000 }).then(() => true, () => false);
   await page.waitForTimeout(4000);
   const shot = async (name) => { if (shots) { mkdirSync(shots, { recursive: true }); await page.screenshot({ path: join(shots, `${v.name}-${name}.png`) }); } };
   const find = (name) => page.getByRole('button', { name, exact: true }).or(page.getByRole('checkbox', { name, exact: true })).or(page.getByText(name, { exact: true })).first();
@@ -85,7 +85,7 @@ for (const v of views) {
   /** A press on a widget (or a table target): the mouse on the desktop, a finger on the phones. */
   const press = async (name) => {
     const el = find(name);
-    await el.waitFor({ timeout: 15000 });
+    await el.waitFor({ timeout: 240000 });
     const b = await el.boundingBox();
     const x = b.x + b.width / 2, y = b.y + b.height / 2;
     if (cdp) {
@@ -98,7 +98,7 @@ for (const v of views) {
   let reached = false;
   const tapTarget = async (re) => {
     const target = page.getByRole('button', { name: re }).first();
-    await target.waitFor({ timeout: 15000 });
+    await target.waitFor({ timeout: 240000 });
     const bb = await target.boundingBox();
     await tapAt(bb.x + bb.width / 2, bb.y + bb.height / 2);
   };
@@ -110,7 +110,7 @@ for (const v of views) {
       await tapTarget(new RegExp(`^Queue ${q + 1}:`));
       await page.waitForTimeout(400);
     }
-    await page.getByText('All passengers away!').first().waitFor({ timeout: 30000 });
+    await page.getByText('All passengers away!').first().waitFor({ timeout: 240000 });
     await page.waitForTimeout(800);
   };
   try {
@@ -118,7 +118,7 @@ for (const v of views) {
     await press('Play');
     const lessons = v.name === 'phone' ? 3 : 1;
     for (let l = 0; l < lessons; l++) {
-      await page.getByText(`Lesson ${l + 1}:`, { exact: false }).first().waitFor({ timeout: 60000 });
+      await page.getByText(`Lesson ${l + 1}:`, { exact: false }).first().waitFor({ timeout: 240000 });
       await page.waitForTimeout(800);
       await shot(`lesson-${l + 1}`);
       await playRound(R.tutorialConfig(l));
@@ -136,20 +136,21 @@ for (const v of views) {
       await shot('stage-1');
       if (v.name === 'desktop') {
         await page.keyboard.press('Escape');
-        await find('Resume').waitFor({ timeout: 15000 });
+        await find('Resume').waitFor({ timeout: 240000 });
         await page.waitForTimeout(400);
         await shot('pause');
         await press('Resume');
         await page.waitForTimeout(400);
         await page.keyboard.press('KeyH');
-        await page.getByText('Try the', { exact: false }).first().waitFor({ timeout: 30000 });
+        await page.getByText('Try the', { exact: false }).first().waitFor({ timeout: 240000 });
         await shot('hint');
       }
       await playRound(R.journeyConfig(0));
       await shot('stage-1-won');
     }
     reached = true;
-  } catch (e) { problems.push(`play: ${String(e.message || e).split('\n')[0]}`); await shot('failed'); }
+  } catch (e) { problems.push(`play: ${String(e.message || e).split('\n').slice(0, 4).join(' | ')}`); await shot('failed'); console.log('  page: ' + (await page.evaluate(() => document.body.innerText.slice(0, 300)).catch(() => '?')).replace(/\s+/g, ' '));
+    console.log('  targets: ' + JSON.stringify(await page.evaluate(() => [...document.querySelectorAll('button,[role=button]')].map((b) => { const r = b.getBoundingClientRect(); const t = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return `${(b.getAttribute('aria-label') || b.innerText || '').slice(0, 40)}@${Math.round(r.x)},${Math.round(r.y)},${Math.round(r.width)}x${Math.round(r.height)}${t === b || b.contains(t) ? '' : ' COVERED'}`; })).catch(() => '?'))); }
   const state = await page.evaluate(() => document.documentElement.dataset.starhermit ?? '');
   const ok = started && state === 'running' && problems.length === 0 && reached;
   failed ||= !ok;

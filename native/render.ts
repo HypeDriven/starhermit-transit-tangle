@@ -297,8 +297,12 @@ let board: Group | null = null;
 let bob: Bob[] = [];
 let vehicleGroups: Group[] = [];
 let queuePlats: Mesh[] = [];
-interface Tween { obj: Vector3; to: Vector3; t: number; dur: number }
+interface Tween { obj: Vector3; from: Vector3; to: Vector3; start: number; dur: number }
 let tweens: Tween[] = [];
+let fixedTime = 0;
+function addTween(obj: Vector3, to: Vector3, dur: number): void {
+  tweens.push({ obj, from: obj.clone(), to, start: fixedTime, dur });
+}
 function layout(n: number, spacing: number, z: number): { x: number; z: number }[] {
   const out: { x: number; z: number }[] = [];
   for (let i = 0; i < n; i++) out.push({ x: (i - (n - 1) / 2) * spacing, z });
@@ -308,6 +312,7 @@ function rebuildBoard(ev?: Events | null): void {
   if (!look) return;
   if (board) { scene.remove(board); disposeGroup(board); board = null; }
   bob = []; vehicleGroups = []; queuePlats = [];
+  tweens = [];
   const s = state;
   if (!s) return;
   const g = new Group();
@@ -334,7 +339,8 @@ function rebuildBoard(ev?: Events | null): void {
       m.userData.queueIndex = qi;
       g.add(m);
       bob.push({ o: m, y: 0.55, ph: qi * 1.7 + idx * 0.9, amp: 0.035 });
-      if (ev && ev.displaced.some((d) => d.queue === qi) && idx === 0) tweenScaleIn(m);
+      if (ev && ((ev.displaced.some((d) => d.queue === qi) && idx === 0) ||
+          (ev.arrived?.some((rider) => rider.queue === qi) && idx === lane.length - 1))) tweenScaleIn(m);
     });
   });
   s.h.forEach((c, i) => {
@@ -350,9 +356,21 @@ function rebuildBoard(ev?: Events | null): void {
     tick.position.set(-4.5 + i * 1.0, 0.12, 2.6);
     g.add(tick);
   }
-  const vPos = layout(s.v.length, 2.8, 5.4);
+  const stall = (i: number): { x: number; z: number } => ({ x: i % 2 ? 1.55 : -1.55, z: 3.8 + Math.floor(i / 2) * 1.85 });
+  const vPos = s.depot ? s.v.map((v, i) => v.rack != null && v.n
+    ? { x: i % 2 ? 4.2 : -4.2, z: stall(i).z } : stall(i)) : layout(s.v.length, 2.8, 5.4);
+  if (s.depot) {
+    for (const x of [-4.2, -1.55, 1.55, 4.2]) {
+      const rack = Math.abs(x) > 3;
+      const pad = new Mesh(roundedBox("depot-pad", 2.12, 0.13, 3.8, 0.08), plainMat(rack ? 0xb98546 : 0x596e7c));
+      pad.position.set(x, 0.07, 4.72);
+      g.add(pad);
+    }
+  }
   s.v.forEach((veh, vi) => {
     const grp = new Group();
+    vehicleGroups.push(grp);
+    if (s.depot && !veh.n) return;
     const body = new Mesh(roundedBox("rb-body", 1.6, 0.7, 1.0, 0.12), colorMat(veh.c));
     body.position.y = 0.45;
     body.castShadow = true;
@@ -379,16 +397,21 @@ function rebuildBoard(ev?: Events | null): void {
         grp.add(lamp);
       }
     }
-    for (let k = 0; k < veh.n; k++) {
-      const pip = new Mesh(sharedGeo("pip", () => new SphereGeometry(0.12, seg(12, 6), seg(8, 4))), colorMat(veh.c));
+    for (let k = 0; k < (s.depot ? veh.cap : veh.n); k++) {
+      const ink = s.depot && k >= (veh.load ?? 0) ? plainMat(0xf1eee6) : colorMat(veh.c);
+      const pip = new Mesh(sharedGeo("pip", () => new SphereGeometry(0.12, seg(12, 6), seg(8, 4))), ink);
       pip.position.set(-0.5 + k * 0.32, 1.45, 0);
       grp.add(pip);
     }
     grp.traverse((ch) => { ch.userData.vehicleIndex = vi; });
     grp.position.set(vPos[vi]!.x, 0, vPos[vi]!.z);
+    if (s.depot && ev?.parked && ev.vehicle === vi && !reduced) {
+      const target = grp.position.clone();
+      grp.position.set(stall(vi).x, 0, stall(vi).z);
+      addTween(grp.position, target, 0.3);
+    }
     if (veh.n < 1) grp.children.forEach((ch) => { (ch as Mesh).material = plainMat(0x9aa7b2); });
     g.add(grp);
-    vehicleGroups.push(grp);
     if (selected === vi) {
       const ring = new Mesh(new RingGeometry(0.9, 1.1, 32), glowMat(0x3b82f6, 1.8, { side: DoubleSide }));
       ring.rotation.x = -Math.PI / 2;
@@ -398,8 +421,7 @@ function rebuildBoard(ev?: Events | null): void {
     }
   });
   if (selected >= 0 && s.status === "active") {
-    s.q.forEach((lane, qi) => {
-      if (!lane.length) return;
+    s.q.forEach((_, qi) => {
       const p = R.preview(s, selected, qi);
       if (!p.ok) return;
       const mk = new Mesh(new RingGeometry(0.35, 0.5, 24), glowMat(p.match ? 0x2f9e63 : 0xc77d0a, 1.8, { side: DoubleSide, transparent: true, opacity: 0.9 }));
@@ -427,13 +449,13 @@ function fitShadow(g: Group): void {
 function tweenScaleIn(m: Object3D): void {
   if (reduced) return;
   m.scale.set(0.01, 0.01, 0.01);
-  tweens.push({ obj: m.scale, to: new Vector3(1, 1, 1), t: 0, dur: 0.25 });
+  addTween(m.scale, new Vector3(1, 1, 1), 0.25);
 }
 function tweenFrom(m: Object3D, x: number, z: number): void {
   if (reduced) return;
   const target = m.position.clone();
   m.position.set(x, 0.55, z);
-  tweens.push({ obj: m.position, to: target, t: 0, dur: 0.4 });
+  addTween(m.position, target, 0.4);
 }
 /** A spark in three is white, the rest the colour (HDR with bloom); from y 1–2 they can't reach the ground in their 0.8 s. */
 function burst(at: { x: number; z: number }, colorIndex: number): void {
@@ -506,6 +528,7 @@ export function setPalette(name: string): void {
   rebuildBoard();
 }
 export function setReducedMotion(v: boolean): void { reduced = v; }
+export function setSimulationTime(seconds: number): void { fixedTime = seconds; }
 export function setActive(on: boolean): void { renderer.camera = on ? camera : null; }
 export function colorHex(c: number): string { return "#" + colorOf(c).toString(16).padStart(6, "0"); }
 
@@ -578,17 +601,15 @@ export function targetRects(): { vehicles: (Rect | null)[]; queues: (Rect | null
 
 // ---------------------------------------------------------------- each frame
 /** app.js loop: tweens, particles, idle motion; framing to `safe` (window px). */
-export function update(dt: number, w: number, h: number, safe: Rect): void {
-  dt = Math.min(0.05, dt);
+export function update(animationTime: number, w: number, h: number, safe: Rect): void {
   if (w > 0 && h > 0) {
     const fk = `${w}x${h}:${Math.round(safe.x)}:${Math.round(safe.y)}:${Math.round(safe.width)}:${Math.round(safe.height)}`;
     if (fk !== frameKey) { frameKey = fk; win = { w, h }; fitCamera(safe); }
   }
   for (let i = tweens.length - 1; i >= 0; i--) {
     const tw = tweens[i]!;
-    tw.t += dt;
-    const k = Math.min(1, tw.t / tw.dur);
-    tw.obj.lerp(tw.to, 1 - Math.pow(1 - k, 3));
+    const k = reduced ? 1 : Math.max(0, Math.min(1, (animationTime - tw.start) / tw.dur));
+    tw.obj.lerpVectors(tw.from, tw.to, 1 - Math.pow(1 - k, 3));
     if (k >= 1) tweens.splice(i, 1);
   }
   const animated = !!look?.animated && !reduced;
@@ -597,7 +618,7 @@ export function update(dt: number, w: number, h: number, safe: Rect): void {
     time = 0;
     return;
   }
-  time += dt;
+  time = animationTime;
   for (const b of bob) {
     if (tweens.some((tw) => tw.obj === b.o.position)) continue;
     b.o.position.y = b.y + (b.lift || 0) + Math.sin(time * 2.2 + b.ph) * b.amp;

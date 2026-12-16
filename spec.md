@@ -1,6 +1,6 @@
 # Transit Tangle — Product and Game Specification
 
-**Document status:** running specification; the game is a StarHermit engine 1.55.0 script game (host API 1.55, engine.minor=55) — sections 1–4 and 7 are the design, section 5 onward describes the game as built.
+**Document status:** running specification; the game is a StarHermit engine 1.62.0 script game (host API 1.62, engine.minor=62) — sections 1–4 and 7 are the design, section 5 onward describes the game as built.
 **Game index:** 15  
 **Genre:** Queue planning puzzle  
 **Players:** 1 player; optional asynchronous score comparison  
@@ -47,6 +47,8 @@ Win when all passengers leave; lose when every holding position is blocked. Resu
 - **Score chase:** asynchronous global and friends comparisons using validated seeds and rulesets.
 
 ### Difficulty and content generation
+
+**Loop Depot.** Three unranked routes are available from the title screen. Numbered buses start in two single-file lanes. A rear bus cannot reach a stop while a bus ahead remains in its lane. Assign an available bus to a stop to board its own color from holding and the matching run at the front of that stop. A wrong-color rider can step from the stop into holding. Buses depart only at their exact capacity. A short bus frees its stall by parking in the waiting rack with its riders aboard, and it becomes available after the next departure. The first two departures each call in another rider. Clear the queues, holding, incoming riders and every bus to win. Depot status and the selected bus's available stops appear beside the three-dimensional board. Solver hints and undo are available.
 
 - Represent content as versioned data: identifier, seed, initial state, goals, allowed mechanics, par values, tutorial flags, and presentation theme.
 - Run offline validators to prove basic legality, reachable goals, bounded duration, and absence of soft locks. Logic puzzles additionally require a unique or explicitly accepted solution class.
@@ -197,11 +199,13 @@ Follow the skill pack's acceptance gate: deterministic seeds, debug views for co
 ## 5. On the StarHermit engine
 
 ### Files
-- `starhermit.txt`: launch=index.html (the loader `npm run package` writes), engine.entry=native/main.ts, engine.version=1.55.0, engine.minor=55, capabilities platform, storage, clipboard; server=score-script.js (unchanged).
+- `starhermit.txt`: launch=index.html (the loader `npm run package` writes), engine.entry=native/main.ts, engine.version=1.62.0, engine.minor=62, capabilities platform, storage, clipboard; server=score-script.js (unchanged).
 - `rules.js` (unchanged rules, UMD on globalThis), `save.js` (save model), `assets/strings.json` (nine locales, on the engine's strings; account lines are the engine's `starhermit.*`), `native/*.ts` (the client), `native/hint-worker.js`, `assets/ui-style.json` (from `tools/ui-style.css` via `npm run css`), `sfx/*.opus`.
 - `server.js` is the dev/test server (replay validation, its own boards); it is not shipped (.starhermitignore).
 
 ### Screens and flow
+Startup shows byte progress while loading the plaza interface and event audio. The title opens when these assets are ready. Bus parking and rider motion interpolate from the 60 Hz simulation clock.
+
 Title (Play, Daily Challenge, Journey, Practice, Challenge, Learn, Scores, Help, Settings, Sign in, Invite; daily-seed countdown, journey progress, account and sync line) → Setup (Practice: Easy/Normal/Hard/Expert; Challenge: Start) or the Journey grid (40 stages, done/current/locked) → a 3-2-1 countdown (skipped with reduced motion) → the round ⇄ Pause (Resume, Restart round, Settings, Help, Leave round) → Results (breakdown, stage/assist note, achievements, ranked note, leaderboard rank; Next stage / Next lesson / Play again, Retry, Menu). Help and Settings return to the screen they were opened from. Every screen is reachable from the title or the round.
 
 In a round: the HUD (mode, objective, score, moves and the move limit, holding against capacity — red when nearly full — and passengers left), wide windows (≥ 1024 logical px) show the rails (objective, progress, par; round id and seed, Hint/Undo, Reset camera; sides swapped by Left-handed controls), the "Board state (text)" mirror (bottom-left; under the HUD on portrait windows), the tray (Pause, Undo, Hint, Help, Settings), the Learn coach (above the tray; docked right in short landscape; Hide / Show lesson) and toasts. HUD and tray rows wrap within the window width.
@@ -244,9 +248,9 @@ The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-S
 
 Cosmetic particle emitters use native GPU particles with automatic CPU fallback on devices or graphics tiers without GPU particle support.
 
-## Engine 1.55.0
+## Engine 1.62.0
 
-Browser play uses the StarHermit 1.55.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+Browser play uses the StarHermit 1.62.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
 
 The help screen replays through retained native UI while its contents, options, layout and key bindings are unchanged.
 
@@ -258,4 +262,4 @@ Higher graphics tiers use native per-object motion blur for moving pieces and ef
 
 On engine 1.53.0 and later, browser play through WebGL 2 compiles a frame's shader programs together and holds that frame until they are linked, blends skinned meshes in one pass, reuses the window pass's depth, and uses a hardware WebGL 2 context when WebGPU's adapter is software.
 
-On engine 1.55.0 (host API minor 55), slow devices get the engine's resolution and quality budget at the lowest graphics levels.
+On engine 1.62.0 (host API minor 62), slow devices get the engine's resolution and quality budget at the lowest graphics levels.

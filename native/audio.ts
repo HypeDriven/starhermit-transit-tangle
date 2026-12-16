@@ -27,6 +27,7 @@ const SFX: Record<string, string[]> = {
   lose: ["lose-descend", "lose-overfill"],
 };
 export type Sfx = keyof typeof SFX;
+export const sfxPaths = [...new Set(Object.values(SFX).flat())].map(name => `sfx/${name}.opus`);
 const MUSIC_K = 0.125 / 0.4, AMB_K = (0.5 * 0.06) / 0.4;
 const banks = new Map<string, SoundBank>();
 

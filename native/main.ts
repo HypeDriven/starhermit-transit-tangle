@@ -16,7 +16,7 @@ import { withLanguageRender as __l10nRender } from "./l10n/menu.ts";
 //
 // Time is the runtime's fixed steps: the countdown, toasts and the music
 // plucks run on a clock advanced 1/60 s per fixed step.
-import { afterRender, frame, levelSettings, onFixedUpdate, onPreferencesChange, onRender, onResume, onStart, onSuspend, onUpdate, preferences, setFixedRate, clipboard } from "starhermit:engine";
+import { afterRender, frame, levelSettings, onFixedUpdate, onPreferencesChange, onRender, onResume, onStart, onSuspend, onUpdate, preferences, setFixedRate, setReady, clipboard, files } from "starhermit:engine";
 import { bindings, onAction, onPointerButton, onTouch, primaryPointer, vibrate } from "starhermit:input";
 import * as ui from "starhermit:ui";
 import { onSessionEnded, requestSignIn } from "starhermit:platform";
@@ -30,7 +30,7 @@ import * as render from "./render.ts";
 import { drawScreens } from "./screens.ts";
 import { applyTokens, initStyles } from "./style.ts";
 
-export type Mode = "journey" | "daily" | "practice" | "challenge" | "learn";
+export type Mode = "journey" | "daily" | "practice" | "challenge" | "learn" | "depot";
 export type Screen = "title" | "setup" | "journey" | "preparing" | "active" | "paused" | "results" | "help" | "settings" | "scores";
 export interface Results {
   sc: Score; won: boolean; newAch: string[]; submitted: { key: string; vars?: Record<string, string> } | null;
@@ -48,7 +48,7 @@ export const app = {
   openedFrame: 0,
   focusNext: null as string | null,
   helpReturn: "title" as Screen, settingsReturn: "title" as Screen,
-  setupMode: null as "practice" | "challenge" | null,
+  setupMode: null as "practice" | "challenge" | "depot" | null,
   results: null as Results | null,
   board: null as BoardView,
   scoresTab: "journey" as "journey" | "challenge" | "daily",
@@ -59,11 +59,14 @@ export const app = {
   coachCollapsed: false,
   coachShown: false,
   mirrorOpen: false,
+  depotNotice: "",
   kbIndex: 0,
   keyNav: false,
   hintPending: false,
 };
 let clockMs = 0;
+const FIXED_RATE = 60;
+let loading: number | null = 0;
 export const now = (): number => clockMs / 1000;
 export const fresh = (): boolean => frame().frame !== app.openedFrame;
 export const status = (): string => (session.state ? session.state.status : "idle");
@@ -77,14 +80,21 @@ function flushAnnouncements(): void {
   const text = spoken.splice(0).pop()!.slice(0, 500);
   try { ui.announce(text, { politeness: "assertive" }); } catch { /* busy */ }
 }
-export function toast(text: string, ms = 1500): void { ui.toast!(text, { duration: ms / 1000, position: "top", offset: 18, style: "toast", dismissible: false }); }
-function caption(key: string, vars?: Record<string, string | number>): void { if (platform.options.captions) toast(T(key, vars), 900); }
+export function toast(text: string, ms = 1500): void { ui.toast!(text, { duration: ms / 1000, position: "top", offset: 18, style: ["toast", "toast-text"], dismissible: false }); }
+function boardNotice(text: string, ms: number): void {
+  if (session.state?.depot) app.depotNotice = text;
+  else toast(text, ms);
+}
+function caption(key: string, vars?: Record<string, string | number>): void {
+  if (platform.options.captions && !session.state?.depot) toast(T(key, vars), 900);
+}
 export function haptic(ms: number): void { try { vibrate(ms); } catch { /* none */ } }
 /** A widget's press, run once the frame's UI is built. */
 export function later(fn: () => void): void { afterRender(fn); }
 export const COLOR_KEYS = ["colorAmber", "colorBlue", "colorCoral", "colorGreen", "colorViolet"];
 export const colorName = (c: number): string => T(COLOR_KEYS[c - 1]!);
-const remaining = (s: State): number => s.q.reduce((a, l) => a + l.length, 0) + s.h.length;
+export const incoming = (s: State): number => s.depot?.feed.reduce((a, l) => a + l.length, 0) ?? 0;
+export const remaining = (s: State): number => s.q.reduce((a, l) => a + l.length, 0) + s.h.length + incoming(s);
 
 // ------------------------------------------------------------------ screens
 export function setScreen(name: Screen, focus: string | null = null): void {
@@ -97,7 +107,7 @@ export function setScreen(name: Screen, focus: string | null = null): void {
 function firstFocus(s: Screen): string | null {
   switch (s) {
     case "title": return "btn-play";
-    case "setup": return app.setupMode === "practice" ? "diff-easy" : "btn-setup-start";
+    case "setup": return app.setupMode === "practice" ? "diff-easy" : app.setupMode === "depot" ? "depot-route-1" : "btn-setup-start";
     case "journey": return `stage-${Math.min(R.JOURNEY_STAGES - 1, platform.progress().progress.journeyUnlocked) + 1}`;
     case "paused": return "btn-resume";
     case "results": return "btn-results-next";
@@ -124,7 +134,7 @@ export function startRound(mode: Mode, opts: { stage?: number; difficulty?: stri
   const prog = platform.progress().progress;
   session.mode = mode;
   session.ranked = mode === "daily" || mode === "challenge" || mode === "journey";
-  session.undoAllowed = mode === "practice" || mode === "learn" || mode === "journey";
+  session.undoAllowed = mode === "practice" || mode === "learn" || mode === "journey" || mode === "depot";
   session.usedAssist = false;
   if (mode === "journey") {
     session.stage = opts.stage != null ? opts.stage : prog.journeyUnlocked;
@@ -137,6 +147,9 @@ export function startRound(mode: Mode, opts: { stage?: number; difficulty?: stri
   } else if (mode === "challenge") {
     session.seed = opts.seed != null ? opts.seed : utcDateInt();
     session.cfg = R.challengeConfig(session.seed);
+  } else if (mode === "depot") {
+    session.stage = opts.stage ?? 0;
+    session.cfg = R.depotConfig(session.stage);
   } else {
     session.lesson = opts.lesson != null ? opts.lesson : 0;
     session.cfg = R.tutorialConfig(session.lesson);
@@ -148,6 +161,7 @@ export function startRound(mode: Mode, opts: { stage?: number; difficulty?: stri
   app.results = null;
   app.kbIndex = 0;
   app.coachShown = false;
+  app.depotNotice = "";
   hint.cancel();
   app.hintPending = false;
   render.setRound(session.state, session.cfg.theme);
@@ -174,6 +188,7 @@ function stepCountdown(): void {
 const REASONS: Record<string, string> = {
   "no-such-vehicle": "rsnNoVehicle", "not-active": "rsnNotActive", "no-such-queue": "rsnNoQueue",
   "vehicle-depleted": "rsnDepleted", "queue-empty": "rsnQueueEmpty",
+  "stall-blocked": "rsnStallBlocked", "rack-wait": "rsnRackWait",
 };
 const reasonText = (r: string): string => (REASONS[r] ? T(REASONS[r]!) : r);
 function sfxDispatch(boards: number, full: boolean): void {
@@ -189,7 +204,7 @@ export function commitDispatch(vi: number, qi: number): void {
   if (!r.ok) {
     audio.play("invalid"); haptic(30);
     caption("capInvalid");
-    toast(reasonText(r.reason!), 1600);
+    boardNotice(reasonText(r.reason!), 1600);
     announce(T("notAllowed", { reason: reasonText(r.reason!) }));
     return;
   }
@@ -201,7 +216,7 @@ export function commitDispatch(vi: number, qi: number): void {
   session.selectedVehicle = -1;
   app.kbIndex = 0;
   const ev = r.events!;
-  if (ev.match) sfxDispatch(ev.boarded.length, ev.full); else { audio.play("mismatch"); caption("capMismatch"); }
+  if (ev.match) sfxDispatch(ev.boarded.length + ev.fromHolding, ev.full); else { audio.play("mismatch"); caption("capMismatch"); }
   haptic(ev.match ? 15 : 40);
   render.sync(session.state, -1, ev);
   announceEvent(ev, r.state);
@@ -217,6 +232,7 @@ export function undo(): void {
   session.commands.pop();
   session.selectedVehicle = -1;
   session.usedAssist = true;
+  app.depotNotice = "";
   hint.cancel(); app.hintPending = false;
   audio.play("select"); caption("capSelect");
   render.sync(session.state, -1);
@@ -229,11 +245,13 @@ export function doHint(): void {
   hint.request(s, (h) => {
     app.hintPending = false;
     if (session.state !== s || session.screen !== "active") return;
-    if (!h) { toast(T("noHint"), 1200); return; }
+    if (!h) { boardNotice(T("noHint"), 1200); return; }
     session.usedAssist = true;
     const veh = s.v[h.v]!, lane = s.q[h.q]!;
-    const msg = T(lane[0] === veh.c ? "hintMatch" : "hintMismatch", { color: colorName(veh.c), n: h.q + 1 });
-    toast(msg, 3200);
+    const msg = session.mode === "depot"
+      ? T("depotHint", { bus: h.v + 1, stop: h.q + 1 })
+      : T(lane[0] === veh.c ? "hintMatch" : "hintMismatch", { color: colorName(veh.c), n: h.q + 1 });
+    boardNotice(msg, 3200);
     announce(T("hintAnnounce", { msg }));
     audio.play("select"); // no "select" text cue: in the browser build it replaced the hint's toast at once
   });
@@ -282,7 +300,7 @@ function endRound(fin: State): void {
   announce(`${head}. ${endReason(res)} ${T("total")} ${sc.total}.`);
 }
 export function endReason(r: Results): string {
-  const k = ({ "all-passengers-boarded": "endBoarded", "holding-overflow": "endOverflow", "move-limit": "endMoveLimit", "no-legal-dispatch": "endNoLegal" } as Record<string, string>)[r.reason || ""];
+  const k = ({ "all-passengers-boarded": "endBoarded", "holding-overflow": "endOverflow", "move-limit": "endMoveLimit", "no-legal-dispatch": "endNoLegal", "depot-cleared": "endDepot" } as Record<string, string>)[r.reason || ""];
   return k ? T(k) : r.reason || "";
 }
 export function resultsLbLine(): string | null {
@@ -317,9 +335,32 @@ export function describeBoard(s: State): string {
 export function mirrorText(): string {
   const s = session.state;
   if (!s) return T("noRound");
+  if (s.depot) return describeBoard(s) + ". " + s.v.map((_, i) => depotBusName(s, i)).join(". ");
   return describeBoard(s) + T("vehiclesDesc", { list: s.v.map((v) => T("vehicleItem", { color: colorName(v.c), n: v.n, cap: v.cap })).join(", ") });
 }
+export function depotBusName(s: State, index: number): string {
+  const v = s.v[index]!;
+  return T("depotBusName", { n: index + 1, color: colorName(v.c), load: v.load ?? 0, cap: v.cap, state: depotBusStatus(s, index) });
+}
+export function depotBusStatus(s: State, index: number): string {
+  const v = s.v[index]!;
+  if (!v.n) return T("depotGone");
+  const reason = R.vehicleReason(s, index);
+  if (reason === "stall-blocked") return T("depotBlocked");
+  if (v.rack !== null) return reason ? T("depotRackWait") : T("depotRecall");
+  return T("depotReady");
+}
 function announceEvent(ev: Events, s: State): void {
+  if (s.depot) {
+    const v = s.v[ev.vehicle!]!;
+    const load = T(ev.parked ? "depotParked" : "depotDeparted", { n: ev.vehicle! + 1, load: v.load!, cap: v.cap });
+    const detail = ev.displaced.length ? T("mismatchMsg", { color: colorName(ev.displaced[0]!.color), n: s.h.length, cap: s.holdingCap }) : "";
+    const arrivals = ev.arrived?.map(({ queue, color }) => T("depotArrival", { color: colorName(color), n: queue + 1 })).join(" ") ?? "";
+    const text = [load, detail, arrivals].filter(Boolean).join(" ");
+    app.depotNotice = text;
+    announce(T("passengersRemain", { msg: text, n: remaining(s) }));
+    return;
+  }
   let msg: string;
   if (ev.match) {
     const nb = ev.boarded.length;
@@ -338,14 +379,17 @@ export function handlePick(kind: "vehicle" | "queue", index: number): void {
       session.selectedVehicle = -1; render.sync(s, -1); audio.play("select"); caption("capSelect"); return;
     }
     const veh = s.v[index];
-    if (!veh || veh.n < 1) { toast(T("vehicleUsedUp"), 1400); audio.play("invalid"); caption("capInvalid"); return; }
+    if (!veh || veh.n < 1) { boardNotice(T("vehicleUsedUp"), 1400); audio.play("invalid"); caption("capInvalid"); return; }
+    const blocked = R.vehicleReason(s, index);
+    if (blocked) { const text = reasonText(blocked); app.depotNotice = text; announce(text); audio.play("invalid"); return; }
     session.selectedVehicle = index;
+    app.depotNotice = "";
     app.kbIndex = 0;
     audio.play("select"); caption("capSelect");
     render.sync(s, index);
     announce(T("vehicleSelected", { color: colorName(veh.c) }));
   } else {
-    if (session.selectedVehicle < 0) { toast(T("selectFirst"), 1200); audio.play("invalid"); caption("capInvalid"); return; }
+    if (session.selectedVehicle < 0) { boardNotice(T("selectFirst"), 1200); audio.play("invalid"); caption("capInvalid"); return; }
     commitDispatch(session.selectedVehicle, index);
   }
 }
@@ -353,8 +397,8 @@ export function handlePick(kind: "vehicle" | "queue", index: number): void {
 export function kbTargets(): number[] {
   const s = session.state;
   if (!s) return [];
-  if (session.selectedVehicle >= 0) return s.q.map((l, i) => (l.length ? i : -1)).filter((i) => i >= 0);
-  return s.v.map((v, i) => (v.n > 0 ? i : -1)).filter((i) => i >= 0);
+  if (session.selectedVehicle >= 0) return s.q.map((_, i) => R.preview(s, session.selectedVehicle, i).ok ? i : -1).filter((i) => i >= 0);
+  return s.v.map((_, i) => R.vehicleReason(s, i) ? -1 : i).filter((i) => i >= 0);
 }
 
 // ------------------------------------------------------------------ flow
@@ -377,12 +421,14 @@ export function restart(): void {
   else if (m === "challenge") startRound("challenge");
   else if (m === "daily") startRound("daily");
   else if (m === "learn") startRound("learn", { lesson: session.lesson });
+  else if (m === "depot") startRound("depot", { stage: session.stage });
   else startRound("journey", { stage: session.stage });
 }
 export function nextAfterResults(): void {
   const won = session.state?.status === "won";
   if (session.mode === "journey" && won && session.stage < R.JOURNEY_STAGES - 1) startRound("journey", { stage: session.stage + 1 });
   else if (session.mode === "learn" && won && session.lesson < 2) startRound("learn", { lesson: session.lesson + 1 });
+  else if (session.mode === "depot" && won && session.stage < 2) startRound("depot", { stage: session.stage + 1 });
   else restart();
 }
 export function goTitle(): void {
@@ -396,7 +442,7 @@ export function openHelp(): void { app.helpReturn = session.screen; setScreen("h
 export function openSettings(): void { app.settingsReturn = session.screen; setScreen("settings"); }
 export function closeHelp(): void { setScreen(app.helpReturn === "help" || app.helpReturn === "settings" ? "title" : app.helpReturn); }
 export function closeSettings(): void { setScreen(app.settingsReturn === "help" || app.settingsReturn === "settings" ? "title" : app.settingsReturn); }
-export function openSetup(mode: "practice" | "challenge"): void { app.setupMode = mode; setScreen("setup"); }
+export function openSetup(mode: "practice" | "challenge" | "depot"): void { app.setupMode = mode; setScreen("setup"); }
 export async function openScores(tab: "journey" | "challenge" | "daily" = "journey"): Promise<void> {
   app.scoresTab = tab;
   if (session.screen !== "scores") setScreen("scores");
@@ -423,7 +469,7 @@ export function keysFor(action: string): string {
   return [...new Set(list)].join("/") || "—";
 }
 onAction((e) => {
-  if (!e.pressed || ui.capturingKeys()) return;
+  if (loading !== null || !e.pressed || ui.capturingKeys()) return;
   const a = e.action;
   const sc = session.screen;
   if (a === "cancel") {
@@ -466,11 +512,11 @@ const presses: { x: number; y: number }[] = [];
 let lastTouch = -1e9;
 onTouch((e) => {
   lastTouch = now();
-  if (e.control || !e.primary || e.phase !== "start" || ui.pointerCaptured()) return;
+  if (loading !== null || e.control || !e.primary || e.phase !== "start" || ui.pointerCaptured()) return;
   presses.push({ x: e.x, y: e.y });
 });
 onPointerButton((e) => {
-  if (e.button !== 0 || !e.pressed || now() - lastTouch < 0.6 || ui.pointerCaptured()) return;
+  if (loading !== null || e.button !== 0 || !e.pressed || now() - lastTouch < 0.6 || ui.pointerCaptured()) return;
   presses.push({ x: e.x, y: e.y });
 });
 /** The scene's framed view (window px: the window less the HUD, tray and a docked coach), set by screens.ts. */
@@ -487,8 +533,9 @@ function pointerInput(wasActive: boolean): void {
 // ------------------------------------------------------------------ the clock
 let hidden = false;
 onFixedUpdate(() => {
-  if (hidden) return;
-  clockMs += 1000 / 60;
+  if (hidden || loading !== null) return;
+  clockMs += 1000 / FIXED_RATE;
+  render.setSimulationTime(now());
   stepCountdown();
   audio.tick(now(), session.screen === "active");
 });
@@ -501,9 +548,14 @@ function applyLook(): void {
   lookKey = level;
   render.applyLook(lookFor(levelSettings(level)));
 }
-onStart(() => {
+onStart(async () => {
+  setReady(false, { label: "Transit Tangle" });
+  const stylePath = "assets/ui-style.json";
+  await files.fetch([stylePath, ...audio.sfxPaths], ({ loadedBytes, totalBytes }) => {
+    loading = totalBytes > 0 ? loadedBytes / totalBytes : 1;
+  }).catch(() => files.fetch(stylePath));
   showCursor();
-  setFixedRate(60);
+  setFixedRate(FIXED_RATE);
   initStyles();
   platform.initPlatform();
   audio.loadSfx();
@@ -514,6 +566,8 @@ onStart(() => {
   render.setRound(null, "plaza");
   render.setActive(true);
   setScreen("title");
+  loading = null;
+  setReady(true);
 });
 onPreferencesChange((p) => render.setReducedMotion(p.reducedMotion));
 platform.onOptionsChange(() => render.setPalette(platform.options.palette));
@@ -525,22 +579,30 @@ onSuspend(() => {
 });
 onResume(() => { hidden = false; });
 
-let frameDt = 0;
-onUpdate((dt) => {
-  frameDt = dt;
+onUpdate(() => {
+  if (loading !== null) return;
   applyLook();
   applyTokens(ui.preferences().highContrast);
   audio.update();
   if (app.toast && app.toast.until < now()) app.toast = null;
 });
-onRender(__l10nRender(() => {
+onRender(__l10nRender((alpha) => {
+  if (loading !== null) {
+    const progress = loading;
+    ui.place("loading", "center", () => ui.column("loading-progress", () => {
+      ui.heading("Transit Tangle");
+      ui.progress(progress, 200);
+    }, { align: "center", spacing: 8 }));
+    return;
+  }
   const wasActive = session.screen === "active";
   drawScreens();
   // queued after this frame's presses (later), so they act on this frame's scene
   afterRender(() => {
     pointerInput(wasActive);
     const f = frame();
-    render.update(frameDt, f.width, f.height, view);
+    const animationTime = hidden ? now() : Math.max(0, now() - (1 - alpha) / FIXED_RATE);
+    render.update(animationTime, f.width, f.height, view);
     flushAnnouncements();
   });
 }));

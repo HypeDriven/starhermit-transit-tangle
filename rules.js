@@ -43,8 +43,11 @@
     return (h >>> 0).toString(16).padStart(8, '0');
   }
   function stateKey(s) {
-    return s.q.map(q => q.join('')).join('|') + '#' + s.h.join('') + '#' +
+    const key = s.q.map(q => q.join('')).join('|') + '#' + s.h.join('') + '#' +
       s.v.map(v => v.c + ':' + v.n).join(',');
+    if (!s.depot) return key;
+    return key + '#' + s.v.map(v => v.load + ':' + (v.rack === null ? 'stall' : v.rack > s.depot.departed ? 'wait' : 'rack')).join(',') +
+      '#' + s.depot.feed.map(q => q.join('')).join('|');
   }
   function hashState(s) { return fnv1a(stateKey(s)); }
 
@@ -91,6 +94,7 @@
 
   // Build a solvable initial state from a config (solver-verified, deterministic).
   function genLevel(cfg) {
+    if (cfg.depot) return genDepot(cfg);
     for (let attempt = 0; attempt < 60; attempt++) {
       const r = rng((cfg.seed + attempt * 7919) >>> 0);
       const q = [];
@@ -135,12 +139,38 @@
   }
 
   /* ---------------- legality ---------------- */
+  function vehicleReason(s, vi) {
+    const v = s.v[vi];
+    if (!v) return 'no-such-vehicle';
+    if (!v.n) return 'vehicle-depleted';
+    if (!s.depot) return null;
+    if (v.rack !== null) return v.rack > s.depot.departed ? 'rack-wait' : null;
+    for (let i = vi - 2; i >= 0; i -= 2) {
+      if (s.v[i].n && s.v[i].rack === null) return 'stall-blocked';
+    }
+    return null;
+  }
+
+  function previewDepot(s, vi, qi) {
+    const veh = s.v[vi], lane = s.q[qi];
+    let room = veh.cap - veh.load;
+    const fromHolding = Math.min(room, s.h.filter(c => c === veh.c).length);
+    room -= fromHolding;
+    let queueBoards = 0;
+    while (room > 0 && lane[queueBoards] === veh.c) { room--; queueBoards++; }
+    if (!lane.length && !fromHolding) return { ok: false, reason: 'queue-empty' };
+    const displaced = room > 0 && !queueBoards && !fromHolding && lane.length ? 1 : 0;
+    return { ok: true, match: !displaced, boards: queueBoards + fromHolding, queueBoards, displaced, fromHolding, fills: room === 0 };
+  }
+
   function preview(s, vi, qi) {
     const veh = s.v[vi];
     if (!veh) return { ok: false, reason: 'no-such-vehicle' };
     if (s.status !== 'active') return { ok: false, reason: 'not-active' };
     if (qi == null || qi < 0 || qi >= s.q.length) return { ok: false, reason: 'no-such-queue' };
-    if (veh.n < 1) return { ok: false, reason: 'vehicle-depleted' };
+    const reason = vehicleReason(s, vi);
+    if (reason) return { ok: false, reason };
+    if (s.depot) return previewDepot(s, vi, qi);
     const lane = s.q[qi];
     if (!lane.length) return { ok: false, reason: 'queue-empty' };
     let room = veh.cap, boards = 0, displaced = 0;
@@ -173,11 +203,62 @@
       cfgId: s.cfgId, version: s.version, seed: s.seed,
       holdingCap: s.holdingCap, moveLimit: s.moveLimit,
       tick: s.tick, q: s.q.map(l => l.slice()), h: s.h.slice(),
-      v: s.v.map(x => ({ c: x.c, cap: x.cap, n: x.n })),
+      v: s.v.map(x => ({ ...x })),
       boarded: s.boarded, dispatches: s.dispatches, invalid: s.invalid,
       fullBoards: s.fullBoards, holdingAccum: s.holdingAccum,
-      status: s.status, reason: s.reason, par: s.par
+      status: s.status, reason: s.reason, par: s.par,
+      ...(s.depot ? { depot: { departed: s.depot.departed, feed: s.depot.feed.map(l => l.slice()) } } : {})
     };
+  }
+
+  function genDepot(cfg) {
+    const pick = rng(cfg.seed);
+    const color = [1, 2, 3, 4, 5];
+    for (let i = color.length - 1; i > 0; i--) {
+      const j = Math.floor(pick() * (i + 1));
+      [color[i], color[j]] = [color[j], color[i]];
+    }
+    const [a, b, c] = color;
+    const queues = cfg.route === 1 ? [[b, a, a], [c, c, b], []]
+      : [[a, b, b], cfg.route === 2 ? [a, c, c, a] : [a, c, c], []];
+    const feed = [[], [], [a, a]];
+    const state = initialState(cfg, queues, [a, b, c, a].map((col, i) => ({ c: col, cap: cfg.route === 2 && i === 0 ? 3 : 2, n: 1 })));
+    state.depot = { departed: 0, feed };
+    for (const v of state.v) { v.load = 0; v.rack = null; }
+    state.par = cfg.route === 2 ? 6 : 5;
+    return state;
+  }
+
+  function depotDispatch(s, vi, qi, p) {
+    const ns = clone(s), v = ns.v[vi], lane = ns.q[qi];
+    const events = { boarded: [], displaced: [], fromHolding: p.fromHolding, full: p.fills, match: p.match,
+      queue: qi, color: v.c, arrived: [], parked: !p.fills, vehicle: vi };
+    ns.tick++; ns.dispatches++;
+    for (let i = 0; i < p.fromHolding; i++) ns.h.splice(ns.h.indexOf(v.c), 1);
+    for (let i = 0; i < p.queueBoards; i++) events.boarded.push({ queue: qi, color: lane.shift() });
+    if (p.displaced) {
+      const color = lane.shift();
+      ns.h.push(color);
+      events.displaced.push({ queue: qi, color });
+    }
+    v.load += p.boards;
+    ns.boarded += p.boards;
+    if (p.fills) {
+      v.n = 0; v.rack = null;
+      ns.depot.departed++; ns.fullBoards++;
+      ns.depot.feed.forEach((arrivals, queue) => {
+        if (!arrivals.length) return;
+        const color = arrivals.shift();
+        ns.q[queue].push(color);
+        events.arrived.push({ queue, color });
+      });
+    } else v.rack = ns.depot.departed + 1;
+    ns.holdingAccum += ns.h.length;
+    if (ns.v.every(bus => !bus.n) && !ns.h.length && ns.q.every(q => !q.length) && ns.depot.feed.every(q => !q.length)) {
+      ns.status = 'won'; ns.reason = 'depot-cleared';
+    } else if (ns.h.length > ns.holdingCap) { ns.status = 'lost'; ns.reason = 'holding-overflow'; }
+    else if (!legalActions(ns).length) { ns.status = 'lost'; ns.reason = 'no-legal-dispatch'; }
+    return { ok: true, state: ns, events };
   }
 
   function dispatch(s, vi, qi) {
@@ -187,6 +268,7 @@
       ns.invalid++;
       return { ok: false, reason: p.reason, state: ns, events: null };
     }
+    if (s.depot) return depotDispatch(s, vi, qi, p);
     const ns = clone(s);
     ns.tick++;
     ns.dispatches++;
@@ -327,6 +409,7 @@
   function hint(s) {
     const sol = solve(s, 60000);
     if (sol) return sol.firstMove;
+    if (s.depot) return null;
     for (let qi = 0; qi < s.q.length; qi++) {
       if (!s.q[qi].length) continue;
       const c = s.q[qi][0];
@@ -341,6 +424,10 @@
   /* ---------------- level registry ---------------- */
   const THEMES = ['plaza', 'garden', 'harbor', 'market', 'night'];
   const JOURNEY_STAGES = 40;
+  function depotConfig(route) {
+    const stop = Math.max(0, Math.min(2, route | 0));
+    return { id: 'depot-' + stop, seed: 2081 + stop * 6337, theme: THEMES[stop + 2], holdingCap: 3, depot: true, route: stop };
+  }
   function journeyConfig(stage) {
     const p = difficultyParams(stage);
     return genConfig('journey-' + stage, (1000003 + stage * 101) >>> 0, p, THEMES[Math.floor(stage / 8) % THEMES.length]);
@@ -409,10 +496,10 @@
     RULES_VERSION, CONTENT_VERSION, THEMES, JOURNEY_STAGES,
     rng, fnv1a, stateKey, hashState,
     difficultyParams, genConfig, genLevel, initialState,
-    preview, legalActions, dispatch, clone,
+    preview, legalActions, dispatch, clone, vehicleReason,
     scoreComponents, compareResults,
     solve, hint,
-    journeyConfig, dailyConfig, practiceConfig, challengeConfig, tutorialConfig,
+    journeyConfig, dailyConfig, practiceConfig, challengeConfig, tutorialConfig, depotConfig,
     replayEnvelope, verifyReplay
   };
 });

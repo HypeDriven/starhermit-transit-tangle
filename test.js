@@ -9,6 +9,48 @@ function ok(cond, name) {
 }
 function eq(a, b, name) { ok(JSON.stringify(a) === JSON.stringify(b), name + ' (got ' + JSON.stringify(a) + ')'); }
 
+/* ---- Loop Depot stalls, exact loads, rack, and arrivals ---- */
+{
+  const initial = R.genLevel(R.depotConfig(0));
+  const [a, b, c] = initial.v.map(v => v.c);
+  let s = initial;
+  function move(bus, stop) {
+    const r = R.dispatch(s, bus, stop);
+    ok(r.ok, `depot bus ${bus}, stop ${stop} accepted`);
+    s = r.state;
+    return r.events;
+  }
+  eq(R.preview(s, 2, 1).reason, 'stall-blocked', 'rear stall blocked by front bus');
+  eq(R.preview(s, 3, 2).reason, 'stall-blocked', 'other lane blocked independently');
+  eq(move(0, 1).parked, true, 'short load parks');
+  eq(s.v[0].load, 1, 'short load retains onboard rider');
+  eq(R.vehicleReason(s, 0), 'rack-wait', 'parked bus locked until departure');
+  eq(R.vehicleReason(s, 2), null, 'rack vacates the stall exit');
+  eq(move(1, 0).displaced[0].color, a, 'wrong rider goes into holding');
+  eq(s.v[1].load, 0, 'wrong rider does not board');
+  eq(move(2, 1).arrived, [{ queue: 2, color: a }], 'first exact departure feeds the loop');
+  eq([s.v[2].load, s.v[2].n, s.depot.departed], [s.v[2].cap, 0, 1], 'exact load leaves');
+  eq(R.vehicleReason(s, 0), null, 'departure unlocks previously parked bus');
+  eq(move(0, 2).fromHolding, 1, 'recalled bus picks up its matching rider from holding');
+  eq(s.q[2], [a, a], 'second departure feeds the next rider');
+  eq(move(1, 0).boarded.every(r => r.color === b), true, 'recalled bus fills with its own color');
+  eq(s.status, 'active', 'route stays active with last bus and its riders waiting');
+  move(3, 2);
+  eq([s.status, s.reason, s.depot.departed], ['won', 'depot-cleared', 4], 'win clears the entire depot');
+  eq(s.h, [], 'holding clears on victory');
+  eq(s.q, [[], [], []], 'queues clear on victory');
+  eq([initial.v[0].load, initial.depot.departed, initial.q[1][1]], [0, 0, c], 'dispatch never mutates the input');
+}
+for (let route = 0; route < 3; route++) {
+  let s = R.genLevel(R.depotConfig(route));
+  for (let i = 0; i < 15 && s.status === 'active'; i++) {
+    const h = R.hint(s);
+    if (!h) break;
+    s = R.dispatch(s, h.v, h.q).state;
+  }
+  eq(s.status, 'won', `solver-backed hints clear depot route ${route + 1}`);
+}
+
 /* ---- basic legality ---- */
 {
   const cfg = R.genConfig('t1', 1, R.difficultyParams(0));

@@ -5,16 +5,18 @@
 import "../rules.js";
 import * as save from "../save.js";
 
-export interface Vehicle { c: number; cap: number; n: number }
+export interface Vehicle { c: number; cap: number; n: number; load?: number; rack?: number | null }
 export interface State {
   cfgId: string; version: number; seed: number; holdingCap: number; moveLimit: number; tick: number;
   q: number[][]; h: number[]; v: Vehicle[]; boarded: number; dispatches: number; invalid: number;
   fullBoards: number; holdingAccum: number; status: "active" | "won" | "lost"; reason: string | null; par: number;
+  depot?: { departed: number; feed: number[][] };
 }
-export interface Cfg { id: string; seed: number; theme: string; moveLimit: number }
+export interface Cfg { id: string; seed: number; theme: string; moveLimit?: number }
 export interface Events {
   boarded: { queue: number; color: number }[]; displaced: { queue: number; color: number }[];
   fromHolding: number; full: boolean; match: boolean; queue: number; color: number;
+  arrived?: { queue: number; color: number }[]; parked?: boolean; vehicle?: number;
 }
 export interface Preview { ok: boolean; reason?: string; match?: boolean; boards?: number }
 export interface Score { completion: number; board: number; full: number; spare: number; invalidPenalty: number; holdingPenalty: number; total: number }
@@ -23,10 +25,12 @@ interface RulesApi {
   JOURNEY_STAGES: number;
   genLevel(cfg: Cfg): State; clone(s: State): State;
   preview(s: State, v: number, q: number): Preview;
+  vehicleReason(s: State, v: number): string | null;
   dispatch(s: State, v: number, q: number): { ok: boolean; reason?: string; state: State; events: Events | null };
   scoreComponents(s: State): Score; hint(s: State): Hint | null;
   journeyConfig(stage: number): Cfg; dailyConfig(d: number): Cfg; practiceConfig(diff: string, seed: number): Cfg;
   challengeConfig(seed: number): Cfg; tutorialConfig(lesson: number): Cfg;
+  depotConfig(route: number): Cfg;
   rng(seed: number): () => number;
 }
 export const R = (globalThis as unknown as { TTRules: RulesApi }).TTRules;

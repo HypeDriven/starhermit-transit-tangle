@@ -45,9 +45,9 @@ import * as platform from "./platform.ts";
 import * as render from "./render.ts";
 import { token } from "./style.ts";
 import {
-  app, backFromMenu, closeHelp, closeSettings, coachText, colorName, doHint, endReason, fresh, goTitle, invite, kbTargets, keysFor, later,
+  app, backFromMenu, closeHelp, closeSettings, coachText, colorName, depotBusName, depotBusStatus, doHint, endReason, fresh, goTitle, handlePick, incoming, invite, kbTargets, keysFor, later,
   mirrorText, nextAfterResults, openHelp, openScores, openSettings, openSetup, pauseGame, play, restart, resultsLbLine, resumeGame,
-  session, setScreen, signIn, startRound, status, undo, utcDateInt, view, type Screen,
+  remaining, session, setScreen, signIn, startRound, status, undo, utcDateInt, view, type Screen,
 } from "./main.ts";
 
 // ------------------------------------------------------------------ layout
@@ -116,6 +116,7 @@ function shell(L: Layout): void {
   // render the board-facing targets before the overlays so they sit under them
   if (session.screen === "active" && session.state) boardTargets(L);
   if (L.wide) rails(L, top, bottom);
+  if (session.state?.depot && session.screen === "active") bottom = depotControls(L, bottom);
   mirror(L, top, bottom);
   if (app.coachShown && session.screen === "active" && session.state) {
     const r = coach(L, top, bottom);
@@ -138,12 +139,16 @@ function hud(L: Layout): number {
   const danger = !!s && s.h.length >= s.holdingCap - 1 && s.status === "active";
   const items: { id: string; k: string; v: string; extra?: string; danger?: boolean }[] = [
     { id: "hud-mode", k: T("hudMode"), v: modeV },
-    { id: "hud-objective", k: T("hudObjective"), v: s && s.moveLimit ? T("objectiveLimit", { n: s.moveLimit }) : T("objectiveClear") },
+    { id: "hud-objective", k: T("hudObjective"), v: s?.depot ? T("depotGoal") : s && s.moveLimit ? T("objectiveLimit", { n: s.moveLimit }) : T("objectiveClear") },
     { id: "hud-score", k: T("hudScore"), v: sc ? String(sc.total) : "0" },
     { id: "hud-moves", k: T("hudMoves"), v: s ? String(s.dispatches) : "0", extra: s && s.moveLimit ? ` / ${s.moveLimit}` : "" },
     { id: "hud-holding", k: T("hudHolding"), v: s ? `${s.h.length}/${s.holdingCap}` : "0/0", danger },
-    { id: "hud-left", k: T("hudLeft"), v: s ? String(s.q.reduce((a, l) => a + l.length, 0) + s.h.length) : "0" },
+    { id: "hud-left", k: T("hudLeft"), v: s ? String(remaining(s)) : "0" },
   ];
+  if (s?.depot) items.push(
+    { id: "hud-depot", k: T("depotBuses"), v: `${s.depot.departed}/${s.v.length}` },
+    { id: "hud-arrivals", k: T("depotIncoming"), v: String(incoming(s)) },
+  );
   const width = (it: (typeof items)[number]): number => {
     const vs = it.danger ? "hud-danger" : "hud-v";
     return Math.min(inner, textWidth(it.k, it.danger ? "hud-danger" : "hud-k") + 6 + textWidth(it.v, vs) + (it.extra ? textWidth(it.extra, "hud-danger") : 0) + 1);
@@ -211,9 +216,9 @@ function rails(L: Layout, top: number, bottom: number): void {
     ui.place("rail-left", { anchor: "top-start", x, y }, () => {
       ui.column("rail-left-col", () => {
         para(T("objective"), iw, "h3", "rail-objective-h");
-        para(T("objectiveText"), iw, "text", "objective-text");
+        para(s?.depot ? T("depotExplain") : T("objectiveText"), iw, "text", "objective-text");
         para(T("progress"), iw, "h3", "rail-progress-h");
-        para(s ? T("progressLine", { boarded: s.boarded, remaining: s.q.reduce((a, l) => a + l.length, 0) + s.h.length, invalid: s.invalid }) : "—", iw, "text", "progress-text");
+        para(s ? T("progressLine", { boarded: s.boarded, remaining: remaining(s), invalid: s.invalid }) : "—", iw, "text", "progress-text");
         para(T("par"), iw, "h3", "rail-par-h");
         para(s ? T("parLine", { par: s.par || "—" }) + (s.moveLimit ? T("parLimit", { n: s.moveLimit }) : "") : "—", iw, "text", "par-text");
       }, { style: "rail", width: w, height: hFor(x), spacing: 6 });
@@ -289,12 +294,41 @@ function coach(L: Layout, top: number, bottom: number): { side: boolean; x: numb
 }
 
 /** Named targets over the vehicles and queues; the key focus ring. */
+function depotControls(L: Layout, bottom: number): number {
+  const s = session.state!;
+  const w = Math.min(520, L.lw - 16), x = (L.lw - w) / 2;
+  const prev = lastSize.get("depot-dock")?.height;
+  const top = bottom - (prev ? prev / L.sc : 106) - 6;
+  const selected = session.selectedVehicle;
+  ui.place("depot-dock", { anchor: "top-start", x, y: top }, () => {
+    lastSize.set("depot-dock", ui.column("depot-dock-inner", () => {
+      if (selected < 0) {
+        para(app.depotNotice || T("depotChooseBus"), w - 16, "small", "depot-prompt");
+        const buttons = s.v.map((v, i) => ({ id: `depot-bus-${i + 1}`,
+          text: `#${i + 1} ${colorName(v.c)} ${v.load}/${v.cap} · ${depotBusStatus(s, i)}`, name: depotBusName(s, i), style: "btn-small",
+          width: w < 460 ? (w - 20) / 2 : undefined,
+          disabled: !v.n, act: () => handlePick("vehicle", i) }));
+        if (w < 460) ui.grid("depot-buses", () => buttons.forEach(button), { columns: 2, width: w - 12, gap: 4 });
+        else flow("depot-buses", buttons, w - 12, "center", 4);
+      } else {
+        para(app.depotNotice || depotBusName(s, selected), w - 16, "small", "depot-prompt");
+        const buttons = s.q.map((q, i) => ({ id: `depot-stop-${i + 1}`, text: `#${i + 1} · ${q.length ? colorName(q[0]!) : T("empty")}`,
+          name: T("queueAnnounce", { n: i + 1, list: q.map(colorName).join(", ") || T("empty") }), style: "btn-small",
+          disabled: !R.preview(s, selected, i).ok, act: () => handlePick("queue", i) }));
+        flow("depot-stops", [...buttons, { id: "depot-cancel", text: T("back"), style: "btn-small", act: () => handlePick("vehicle", selected) }], w - 12, "center", 4);
+      }
+    }, { width: w, spacing: 4, style: "coach", padding: 6 }));
+  });
+  return top;
+}
+
 function boardTargets(L: Layout): void {
   const s = session.state!;
   const rects = render.targetRects();
   rects.vehicles.forEach((r, i) => {
     if (!r) return;
     const v = s.v[i]!;
+    if (s.depot && !v.n) return;
     const sel = session.selectedVehicle === i ? T("tgtSelected") : "";
     ui.target(T("tgtVehicle", { n: i + 1, color: colorName(v.c), left: v.n }) + sel, r, { role: "button" });
   });
@@ -352,7 +386,7 @@ const hasFooter = (o: Panel): boolean => ["results", "help", "settings", "scores
 function panelLabel(o: Panel): string {
   switch (o) {
     case "title": return "Transit Tangle";
-    case "setup": return app.setupMode === "practice" ? T("practice") : T("challenge");
+    case "setup": return app.setupMode === "depot" ? T("modeDepot") : app.setupMode === "practice" ? T("practice") : T("challenge");
     case "journey": return T("journeyTitle");
     case "paused": return T("paused");
     case "results": return app.results?.won ? T("allAway") : T("roundLost");
@@ -379,10 +413,10 @@ function footer(o: Panel, w: number): boolean {
   switch (o) {
     case "results": {
       const r = app.results!;
-      const nextKey = r.won && r.mode === "journey" && r.stage < R.JOURNEY_STAGES - 1 ? "nextStage" : r.won && r.mode === "learn" && r.lesson < 2 ? "nextLesson" : "playAgain";
+      const nextKey = r.won && r.mode === "journey" && r.stage < R.JOURNEY_STAGES - 1 ? "nextStage" : r.won && r.mode === "learn" && r.lesson < 2 ? "nextLesson" : r.won && r.mode === "depot" && r.stage < 2 ? "depotNext" : "playAgain";
   flow("results-row", [
     { id: "btn-results-next", text: T(nextKey), style: "btn", act: nextAfterResults },
-    { id: "btn-results-retry", text: T("retry"), act: restart },
+    ...(r.mode === "depot" && nextKey === "playAgain" ? [] : [{ id: "btn-results-retry", text: T("retry"), act: restart }]),
     { id: "btn-results-menu", text: T("menu"), act: goTitle },
   ], w);
       return true;
@@ -418,6 +452,7 @@ function titleBody(w: number): void {
   flow("title-r2", [
     { id: "btn-journey", text: T("journey"), act: () => setScreen("journey") },
     { id: "btn-practice", text: T("practice"), act: () => openSetup("practice") },
+    { id: "btn-depot", text: T("modeDepot"), act: () => openSetup("depot") },
     { id: "btn-challenge", text: T("challenge"), act: () => openSetup("challenge") },
     { id: "btn-learn", text: T("learn"), act: () => startRound("learn", { lesson: 0 }) },
   ], w, "center");
@@ -443,6 +478,13 @@ function titleBody(w: number): void {
   }
 }
 function setupPanel(w: number): void {
+  if (app.setupMode === "depot") {
+    para(T("modeDepot"), w, "h2", "setup-h");
+    para(T("depotExplain"), w, "text", "setup-desc");
+    flow("depot-routes", [1, 2, 3].map((n) => ({ id: `depot-route-${n}`, text: T("depotRoute", { n }), style: n === 1 ? "btn" : undefined, act: () => startRound("depot", { stage: n - 1 }) })), w);
+    flow("setup-row", [{ id: "btn-setup-back", text: T("back"), act: () => setScreen("title") }], w);
+    return;
+  }
   const practice = app.setupMode === "practice";
   para(practice ? T("practice") : T("challenge"), w, "h2", "setup-h");
   para(practice ? T("practiceDesc") : T("challengeDesc"), w, "text", "setup-desc");
@@ -516,7 +558,7 @@ function resultsPanel(w: number): void {
     [T("rowBoarded"), `+${sc.board}`], [T("rowFull"), `+${sc.full}`], [T("rowSpare"), `+${sc.spare}`],
     [T("rowInvalid"), `-${sc.invalidPenalty}`], [T("rowHolding"), `-${sc.holdingPenalty}`], [T("total"), String(sc.total)],
   ], w, true);
-  const prog = r.won ? (r.mode === "journey" ? T("stageComplete", { n: r.stage + 1 }) : "") + (r.usedAssist ? T("assistsUsed") : "") : T("tipSpare");
+  const prog = r.won ? (r.mode === "journey" ? T("stageComplete", { n: r.stage + 1 }) : "") + (r.usedAssist ? T("assistsUsed") : "") : T(r.mode === "depot" ? "depotExplain" : "tipSpare");
   para(prog.trim(), w, "text", "results-progress");
   const ach = r.newAch.length ? T("achievementUnlocked", { list: r.newAch.map((k) => T(k)).join(", ") }) : "";
   const sub = r.submitted ? T(r.submitted.key, r.submitted.vars) : "";
