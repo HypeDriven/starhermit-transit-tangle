@@ -12,7 +12,7 @@
     "metadataSource": "starhermit.txt",
     "createdAt": "2026-09-01T09:42:37.646945+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-12-17T17:57:34.375697+00:00",
+    "coverArtUpdatedAt": "2026-12-18T20:05:24.296934+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,9 +22,9 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-12-17T17:57:34.362221+00:00",
+      "deployedAt": "2026-12-18T20:05:24.275432+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.71.0",
+      "engineVersion": "1.72.0",
       "deployWarning": null
     },
     "description": "Dispatch vehicles to matching passenger queues while keeping the holding lane from filling up.",
@@ -36,10 +36,10 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-12-17T17:57:34.530Z",
-  "sourceCommit": "4c2b0c0a0e4a81ed3b081bbb626e483a24e33cf3",
-  "bytesReceived": 1517838,
-  "archiveSha256": "39e1037094185abb486438efa584239d334abd24f82e58997117e786d0dbfe7a",
+  "publishedAt": "2026-12-18T20:05:24.448Z",
+  "sourceCommit": "01d1a42baf8d06d29be7996f8d2a6c7f8ce7260e",
+  "bytesReceived": 1517830,
+  "archiveSha256": "af1561e1eea6919be58fef35c09323ee4a8d718746648b31136ee4f8776be664",
   "indexSha256": "8d590fe941d2956c5d0ce0fafa9f5e0ee08f954890245ef6bde78f195aec1b8f",
   "result": {
     "staged": false,
@@ -48,10 +48,10 @@
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 1517838,
+    "bytesReceived": 1517830,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.71.0",
+    "engineVersion": "1.72.0",
     "deployWarning": null
   },
   "liveVerification": {
